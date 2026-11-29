@@ -5,7 +5,6 @@ import subprocess
 import time
 import urllib.request
 from datetime import datetime, timedelta
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 # Примусово використовуємо IPv4 та зменшений розмір TCP-пакетів (MSS 1200)
@@ -52,6 +51,7 @@ LAT = 49.5535
 LON = 25.5948
 KYIV_TZ = ZoneInfo("Europe/Kyiv")
 STATE_FILE = "state.json"
+USER_AGENT = "WeatherTernopilBot/1.0 (https://github.com/soulwraith2205/WeatherTernopil)"
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 raw_channel_id = os.environ["CHANNEL_ID"].strip()
@@ -61,7 +61,6 @@ CHANNEL_ID = (
     else f"@{raw_channel_id}"
 )
 
-# Налаштування шапок та текстів для кожного типу погоди
 WEATHER_TEMPLATES = {
     "thunderstorm": {
         "header": "⚡ УВАГА! ГРОЗА В ТЕРНОПОЛІ",
@@ -121,7 +120,6 @@ WEATHER_TEMPLATES = {
     }
 }
 
-# Події, які перевіряємо на 48 годин вперед (решта — на 24 години)
 EVENTS_48H = {
     "rain", "downpour", "drizzle",
     "snow", "blizzard", "snow_grains",
@@ -141,13 +139,6 @@ WEEKDAYS_UA = {
     6: "у неділю",
 }
 
-WET_WEATHER_CODES = {
-    51, 53, 55, 56, 57,
-    61, 63, 65, 66, 67,
-    71, 73, 75, 77,
-    80, 81, 82, 85, 86
-}
-
 
 def load_state() -> dict:
     if not os.path.exists(STATE_FILE):
@@ -161,56 +152,153 @@ def save_state(state: dict) -> None:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
-def fetch_with_retry(req_or_url, retries: int = 3, timeout: int = 15) -> bytes:
-    if isinstance(req_or_url, str):
-        parsed = urlparse(req_or_url)
-        host = parsed.hostname
-        port = parsed.port or 443
-
-        ips = []
-        try:
-            infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
-            ips = list(dict.fromkeys(info[4][0] for info in infos))
-        except Exception:
-            pass
-
-        for ip in ips:
-            try:
-                cmd = [
-                    "curl", "--http1.1", "-4", "-s", "-S",
-                    "--connect-timeout", "8", "--max-time", "15",
-                    "--resolve", f"{host}:{port}:{ip}",
-                    req_or_url
-                ]
-                res = subprocess.run(cmd, capture_output=True, check=True)
-                if res.stdout:
-                    return res.stdout
-            except Exception as e:
-                print(f"Сервер {ip} не відповів: {e}")
-
-        cmd = ["curl", "--http1.1", "-4", "-s", "-S", "--max-time", "25", req_or_url]
+def http_get_json(url: str, timeout: int = 20) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        cmd = [
+            "curl", "--http1.1", "-4", "-s", "-S", "-f",
+            "--max-time", str(timeout),
+            "-A", USER_AGENT,
+            url
+        ]
         res = subprocess.run(cmd, capture_output=True, check=True)
-        return res.stdout
+        return json.loads(res.stdout.decode("utf-8"))
 
+
+def http_post_json(url: str, payload: dict, retries: int = 3) -> bytes:
+    raw_body = json.dumps(payload).encode("utf-8")
     for attempt in range(1, retries + 1):
         try:
-            with urllib.request.urlopen(req_or_url, timeout=timeout) as resp:
+            req = urllib.request.Request(
+                url,
+                data=raw_body,
+                headers={"Content-Type": "application/json"},
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
                 return resp.read()
         except Exception as e:
-            print(f"Спроба {attempt} через urllib не вдалася: {e}")
+            print(f"Спроба {attempt} відправки в Telegram не вдалася: {e}")
             if attempt == retries:
-                url = req_or_url.full_url
-                data = req_or_url.data
                 cmd = [
                     "curl", "--http1.1", "-4", "-s", "-S", "--max-time", "25",
                     "-X", "POST", url,
                     "-H", "Content-Type: application/json",
-                    "-d", data.decode("utf-8")
+                    "-d", raw_body.decode("utf-8")
                 ]
                 res = subprocess.run(cmd, capture_output=True, check=True)
                 return res.stdout
             time.sleep(3 * attempt)
     return b""
+
+
+def fetch_hourly_forecast() -> list[dict]:
+    """Повертає уніфікований погодинний прогноз із MET Norway (основний) або Open-Meteo (резерв)."""
+    try:
+        met_url = (
+            f"https://api.met.no/weatherapi/locationforecast/2.0/complete"
+            f"?lat={LAT}&lon={LON}"
+        )
+        data = http_get_json(met_url, timeout=20)
+        timeseries = data["properties"]["timeseries"]
+        rows = []
+
+        for item in timeseries:
+            dt = datetime.fromisoformat(item["time"].replace("Z", "+00:00")).astimezone(KYIV_TZ)
+            instant = item["data"]["instant"]["details"]
+            temp = instant.get("air_temperature")
+            wind = instant.get("wind_speed") or 0.0
+            gust = instant.get("wind_speed_of_gust")
+            if gust is None:
+                gust = wind * 1.35
+
+            block = item["data"].get("next_1_hours") or item["data"].get("next_6_hours")
+            if not block:
+                continue
+
+            symbol = block.get("summary", {}).get("symbol_code", "")
+            details = block.get("details", {})
+            precip = details.get("precipitation_amount") or 0.0
+            prob = details.get("probability_of_precipitation")
+
+            is_snow_symbol = "snow" in symbol or "sleet" in symbol
+            snow_cm = precip if is_snow_symbol else 0.0
+
+            rows.append({
+                "dt": dt,
+                "symbol": symbol,
+                "prob": round(prob) if prob is not None else None,
+                "gust": gust,
+                "temp": temp,
+                "precip": precip,
+                "snow_cm": snow_cm
+            })
+
+        print("Джерело погоди: MET Norway (Yr.no)")
+        return rows
+    except Exception as e:
+        print(f"MET Norway недоступний ({e}), переключаюся на Open-Meteo...")
+
+    om_url = (
+        f"https://api.open-meteo.com/v1/forecast?"
+        f"latitude={LAT}&longitude={LON}"
+        f"&hourly=weather_code,precipitation_probability,wind_gusts_10m,temperature_2m,precipitation,snowfall"
+        f"&wind_speed_unit=ms&timezone=Europe%2FKyiv&forecast_days=3"
+    )
+    data = http_get_json(om_url, timeout=25)
+    hourly = data["hourly"]
+    rows = []
+
+    for t_str, code, prob, gust, temp, precip, snow_cm in zip(
+        hourly["time"],
+        hourly["weather_code"],
+        hourly["precipitation_probability"],
+        hourly["wind_gusts_10m"],
+        hourly["temperature_2m"],
+        hourly["precipitation"],
+        hourly.get("snowfall", [0.0] * len(hourly["time"]))
+    ):
+        dt = datetime.fromisoformat(t_str).replace(tzinfo=KYIV_TZ)
+        symbol = open_meteo_code_to_symbol(code)
+        rows.append({
+            "dt": dt,
+            "symbol": symbol,
+            "prob": prob,
+            "gust": gust or 0.0,
+            "temp": temp,
+            "precip": precip or 0.0,
+            "snow_cm": snow_cm or 0.0
+        })
+
+    print("Джерело погоди: Open-Meteo (резерв)")
+    return rows
+
+
+def open_meteo_code_to_symbol(code: int) -> str:
+    if code in (96, 99):
+        return "hail_and_thunder"
+    if code == 95:
+        return "rainandthunder"
+    if code in (66, 67):
+        return "freezing_rain"
+    if code in (56, 57):
+        return "sleet"
+    if code in (75, 86):
+        return "heavysnow"
+    if code in (71, 73, 77, 85):
+        return "snow"
+    if code in (65, 82):
+        return "heavyrain"
+    if code in (61, 63, 80, 81):
+        return "rain"
+    if code in (51, 53, 55):
+        return "drizzle"
+    if code in (45, 48):
+        return "fog"
+    return "clearsky"
 
 
 def format_approx_time(event_dt: datetime, now_dt: datetime) -> str:
@@ -251,17 +339,13 @@ def format_snow_amount(snow_cm: float) -> str:
     return f"близько {rounded} см"
 
 
-def calc_episode_snow_cm(
-    start_idx: int,
-    times: list[str],
-    snowfalls: list[float | None]
-) -> float:
+def calc_episode_snow_cm(start_idx: int, rows: list[dict]) -> float:
     total_cm = 0.0
     gap_hours = 0
-    max_idx = min(len(times), start_idx + 24)
+    max_idx = min(len(rows), start_idx + 24)
 
     for idx in range(start_idx, max_idx):
-        sf = snowfalls[idx] or 0.0
+        sf = rows[idx]["snow_cm"]
         if sf > 0.0:
             total_cm += sf
             gap_hours = 0
@@ -273,47 +357,43 @@ def calc_episode_snow_cm(
     return total_cm
 
 
-def classify_weather(
-    code: int,
-    gusts_ms: float,
-    prob: int | None,
-    temp: float | None,
-    is_wet: bool,
-    had_recent_moisture: bool
-) -> list[str]:
+def classify_row(row: dict, is_wet: bool, had_recent_moisture: bool) -> list[str]:
     events = []
+    symbol = row["symbol"]
+    gusts_ms = row["gust"]
+    prob = row["prob"]
+    temp = row["temp"]
+
     has_precip_chance = prob is None or prob >= 40
 
     if has_precip_chance:
-        if code in (96, 99):
+        if "hail" in symbol:
             events.append("hail")
-        elif code == 95:
+        elif "thunder" in symbol:
             events.append("thunderstorm")
-        elif code in (66, 67):
+        elif "freezing" in symbol:
             events.append("freezing_rain")
-        elif code in (56, 57):
+        elif "sleet" in symbol:
             events.append("ice_pellets")
-        elif code in (73, 75, 85, 86) and gusts_ms >= 14.0:
+        elif "heavysnow" in symbol and gusts_ms >= 14.0:
             events.append("blizzard")
-        elif code in (71, 73, 75, 85, 86):
+        elif "snow" in symbol:
             events.append("snow")
-        elif code == 77:
-            events.append("snow_grains")
-        elif code in (65, 82):
+        elif "heavyrain" in symbol:
             events.append("downpour")
-        elif code in (61, 63, 80, 81):
-            events.append("rain")
-        elif code in (51, 53, 55):
+        elif "drizzle" in symbol:
             events.append("drizzle")
+        elif "rain" in symbol:
+            events.append("rain")
 
-    if code in (45, 48):
+    if "fog" in symbol:
         events.append("fog")
 
     if gusts_ms >= 15.0:
         events.append("wind")
 
     if temp is not None and temp <= 0.0:
-        if code in (56, 57, 66, 67) or (has_precip_chance and is_wet) or had_recent_moisture:
+        if "freezing" in symbol or (has_precip_chance and is_wet) or had_recent_moisture:
             events.append("black_ice")
 
     if temp is not None and temp >= 30.0:
@@ -329,13 +409,7 @@ def send_telegram_message(text: str) -> None:
         "text": text,
         "parse_mode": "HTML"
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST"
-    )
-    resp_bytes = fetch_with_retry(req, retries=3, timeout=20)
+    resp_bytes = http_post_json(url, payload, retries=3)
     print("Telegram response:", resp_bytes.decode("utf-8"))
 
 
@@ -346,23 +420,7 @@ def main() -> None:
 
     print(f"Перевірка погоди для Тернополя на {now_kyiv.strftime('%Y-%m-%d %H:%M')} (Київ)")
 
-    url = (
-        f"https://api.open-meteo.com/v1/forecast?"
-        f"latitude={LAT}&longitude={LON}"
-        f"&hourly=weather_code,precipitation_probability,wind_gusts_10m,temperature_2m,precipitation,snowfall"
-        f"&wind_speed_unit=ms&timezone=Europe%2FKyiv&forecast_days=3"
-    )
-    raw_data = fetch_with_retry(url, retries=3, timeout=25)
-    data = json.loads(raw_data.decode("utf-8"))
-
-    hourly = data["hourly"]
-    times = hourly["time"]
-    codes = hourly["weather_code"]
-    probs = hourly["precipitation_probability"]
-    gusts = hourly["wind_gusts_10m"]
-    temps = hourly["temperature_2m"]
-    precips = hourly["precipitation"]
-    snowfalls = hourly.get("snowfall", [0.0] * len(times))
+    rows = fetch_hourly_forecast()
 
     detected_events = {}
     horizon_24h = now_kyiv + timedelta(hours=24)
@@ -374,12 +432,17 @@ def main() -> None:
     min_temp_48h = None
     max_temp_48h = None
 
-    for idx, (t_str, code, prob, gust, temp, precip) in enumerate(
-        zip(times, codes, probs, gusts, temps, precips)
-    ):
-        dt = datetime.fromisoformat(t_str).replace(tzinfo=KYIV_TZ)
+    for idx, row in enumerate(rows):
+        dt = row["dt"]
+        symbol = row["symbol"]
+        prob = row["prob"]
+        gust = row["gust"]
+        temp = row["temp"]
+        precip = row["precip"]
 
-        is_wet = (precip is not None and precip > 0.1) or (code in WET_WEATHER_CODES)
+        is_wet = (precip > 0.1) or any(
+            k in symbol for k in ("rain", "snow", "sleet", "drizzle")
+        )
         had_recent_moisture = (
             last_wet_dt is not None and (dt - last_wet_dt) <= timedelta(hours=6)
         )
@@ -397,14 +460,7 @@ def main() -> None:
             min_temp_48h = temp if min_temp_48h is None else min(min_temp_48h, temp)
             max_temp_48h = temp if max_temp_48h is None else max(max_temp_48h, temp)
 
-        matched = classify_weather(
-            code,
-            gust or 0.0,
-            prob,
-            temp,
-            is_wet,
-            had_recent_moisture
-        )
+        matched = classify_row(row, is_wet, had_recent_moisture)
 
         for event_key in matched:
             max_horizon = horizon_48h if event_key in EVENTS_48H else horizon_24h
@@ -413,7 +469,7 @@ def main() -> None:
 
             if event_key not in detected_events:
                 snow_cm = (
-                    calc_episode_snow_cm(idx, times, snowfalls)
+                    calc_episode_snow_cm(idx, rows)
                     if event_key in SNOW_EVENTS
                     else 0.0
                 )
