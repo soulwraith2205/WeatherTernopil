@@ -76,7 +76,7 @@ WEATHER_TEMPLATES = {
     },
     "ice_pellets": {
         "header": "🧊💧 ОПАДИ: ЛЬОДЯНА КРУПА",
-        "text": "Наближається льодяна крупа / крижана мряка ❄️ Будьте обережні на дорогах."
+        "text": "Наближається льодяна крупа або крижана мряка ❄️ Будьте обережні на дорогах."
     },
     "black_ice": {
         "header": "🧊⚠️ УВАГА! ОЖЕЛЕДИЦЯ НА ДОРОГАХ",
@@ -196,7 +196,7 @@ def http_post_json(url: str, payload: dict, retries: int = 3) -> bytes:
 
 
 def fetch_hourly_forecast() -> list[dict]:
-    """Повертає уніфікований погодинний прогноз із MET Norway (основний) або Open-Meteo (резерв)."""
+    """Повертає погодинний прогноз із MET Norway (основний) або Open-Meteo (резерв)."""
     try:
         met_url = (
             f"https://api.met.no/weatherapi/locationforecast/2.0/complete"
@@ -224,8 +224,13 @@ def fetch_hourly_forecast() -> list[dict]:
             precip = details.get("precipitation_amount") or 0.0
             prob = details.get("probability_of_precipitation")
 
+            # Визначаємо, чи це сніг, і враховуємо щільність снігу залежно від температури
             is_snow_symbol = "snow" in symbol or "sleet" in symbol
-            snow_cm = precip if is_snow_symbol else 0.0
+            if is_snow_symbol and precip > 0:
+                ratio = 1.3 if (temp is not None and temp <= -2.0) else 0.9
+                snow_cm = precip * ratio
+            else:
+                snow_cm = 0.0
 
             rows.append({
                 "dt": dt,
@@ -332,28 +337,20 @@ def format_temp(temp: float) -> str:
 
 def format_snow_amount(snow_cm: float) -> str:
     if snow_cm < 0.5:
-        return "незначний (до 0.5 см)"
+        return "незначний (до 0.5 см за 48 год)"
     rounded = round(snow_cm, 1)
     if rounded.is_integer():
-        return f"близько {int(rounded)} см"
-    return f"близько {rounded} см"
+        return f"близько {int(rounded)} см (за 48 год)"
+    return f"близько {rounded} см (за 48 год)"
 
 
-def calc_episode_snow_cm(start_idx: int, rows: list[dict]) -> float:
+def calc_48h_snow_cm(rows: list[dict], now_kyiv: datetime, horizon_48h: datetime) -> float:
+    """Рахує сумарну кількість снігу в сантиметрах за найближчі 48 годин."""
     total_cm = 0.0
-    gap_hours = 0
-    max_idx = min(len(rows), start_idx + 24)
-
-    for idx in range(start_idx, max_idx):
-        sf = rows[idx]["snow_cm"]
-        if sf > 0.0:
-            total_cm += sf
-            gap_hours = 0
-        else:
-            gap_hours += 1
-            if gap_hours > 3:
-                break
-
+    for row in rows:
+        dt = row["dt"]
+        if now_kyiv < dt <= horizon_48h:
+            total_cm += row["snow_cm"]
     return total_cm
 
 
@@ -363,27 +360,31 @@ def classify_row(row: dict, is_wet: bool, had_recent_moisture: bool) -> list[str
     gusts_ms = row["gust"]
     prob = row["prob"]
     temp = row["temp"]
+    precip = row["precip"]
 
     has_precip_chance = prob is None or prob >= 40
+    # Фільтр від "сухих" іконок: вимагаємо хоча б 0.2 мм/год реальних опадів (для мряки — 0.1 мм)
+    has_real_precip = precip >= 0.2
+    has_drizzle_precip = precip >= 0.1
 
     if has_precip_chance:
-        if "hail" in symbol:
+        if "hail" in symbol and has_real_precip:
             events.append("hail")
-        elif "thunder" in symbol:
+        elif "thunder" in symbol and has_real_precip:
             events.append("thunderstorm")
-        elif "freezing" in symbol:
+        elif "freezing" in symbol and has_drizzle_precip:
             events.append("freezing_rain")
-        elif "sleet" in symbol:
+        elif "sleet" in symbol and has_real_precip:
             events.append("ice_pellets")
-        elif "heavysnow" in symbol and gusts_ms >= 14.0:
+        elif "heavysnow" in symbol and gusts_ms >= 14.0 and has_real_precip:
             events.append("blizzard")
-        elif "snow" in symbol:
+        elif "snow" in symbol and has_real_precip:
             events.append("snow")
-        elif "heavyrain" in symbol:
+        elif "heavyrain" in symbol and has_real_precip:
             events.append("downpour")
-        elif "drizzle" in symbol:
+        elif "drizzle" in symbol and has_drizzle_precip:
             events.append("drizzle")
-        elif "rain" in symbol:
+        elif "rain" in symbol and has_real_precip:
             events.append("rain")
 
     if "fog" in symbol:
@@ -393,7 +394,7 @@ def classify_row(row: dict, is_wet: bool, had_recent_moisture: bool) -> list[str
         events.append("wind")
 
     if temp is not None and temp <= 0.0:
-        if "freezing" in symbol or (has_precip_chance and is_wet) or had_recent_moisture:
+        if ("freezing" in symbol and has_drizzle_precip) or (has_precip_chance and is_wet) or had_recent_moisture:
             events.append("black_ice")
 
     if temp is not None and temp >= 30.0:
@@ -427,12 +428,15 @@ def main() -> None:
     horizon_48h = now_kyiv + timedelta(hours=48)
     last_wet_dt = None
 
+    total_snow_48h = calc_48h_snow_cm(rows, now_kyiv, horizon_48h)
+
     max_prob_48h = 0
+    max_precip_48h = 0.0
     max_gust_48h = 0.0
     min_temp_48h = None
     max_temp_48h = None
 
-    for idx, row in enumerate(rows):
+    for row in rows:
         dt = row["dt"]
         symbol = row["symbol"]
         prob = row["prob"]
@@ -440,8 +444,8 @@ def main() -> None:
         temp = row["temp"]
         precip = row["precip"]
 
-        is_wet = (precip > 0.1) or any(
-            k in symbol for k in ("rain", "snow", "sleet", "drizzle")
+        is_wet = (precip >= 0.2) or (
+            precip >= 0.1 and any(k in symbol for k in ("rain", "snow", "sleet", "drizzle"))
         )
         had_recent_moisture = (
             last_wet_dt is not None and (dt - last_wet_dt) <= timedelta(hours=6)
@@ -454,6 +458,8 @@ def main() -> None:
 
         if prob is not None and prob > max_prob_48h:
             max_prob_48h = prob
+        if precip > max_precip_48h:
+            max_precip_48h = precip
         if gust is not None and gust > max_gust_48h:
             max_gust_48h = gust
         if temp is not None:
@@ -468,17 +474,12 @@ def main() -> None:
                 continue
 
             if event_key not in detected_events:
-                snow_cm = (
-                    calc_episode_snow_cm(idx, rows)
-                    if event_key in SNOW_EVENTS
-                    else 0.0
-                )
                 detected_events[event_key] = {
                     "dt": dt,
                     "prob": prob,
                     "gust": gust,
                     "temp": temp,
-                    "snow_cm": snow_cm
+                    "snow_cm": total_snow_48h if event_key in SNOW_EVENTS else 0.0
                 }
             elif (
                 event_key == "extreme_heat"
@@ -490,9 +491,9 @@ def main() -> None:
                     detected_events[event_key]["temp"] = temp
 
     print(
-        f"Зведення за 48 год: макс. імовірність опадів={max_prob_48h}%, "
-        f"макс. пориви вітру={round(max_gust_48h, 1)} м/с, "
-        f"температура від {min_temp_48h}°C до {max_temp_48h}°C"
+        f"Зведення за 48 год: макс. опади={round(max_precip_48h, 1)} мм/год, "
+        f"імовірність={max_prob_48h}%, сніг за 48 год={round(total_snow_48h, 1)} см, "
+        f"вітер до {round(max_gust_48h, 1)} м/с, темп. від {min_temp_48h}°C до {max_temp_48h}°C"
     )
     print(f"Знайдені події: {list(detected_events.keys()) if detected_events else 'немає'}")
 
