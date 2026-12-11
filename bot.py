@@ -46,12 +46,16 @@ def _small_mss_create_connection(
 
 socket.create_connection = _small_mss_create_connection
 
-# Координати Тернополя
+# --- НАЛАШТУВАННЯ ---
 LAT = 49.5535
 LON = 25.5948
 KYIV_TZ = ZoneInfo("Europe/Kyiv")
 STATE_FILE = "state.json"
-USER_AGENT = "WeatherTernopilBot/1.0 (https://github.com/soulwraith2205/WeatherTernopil)"
+USER_AGENT = "WeatherTernopilBot/1.1 (https://github.com/soulwraith2205/WeatherTernopil)"
+
+# Тихі години (бот не надсилає сповіщення вночі)
+QUIET_HOUR_START = 22   # з 22:00
+QUIET_HOUR_END = 7      # до 07:00 ранку
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 raw_channel_id = os.environ["CHANNEL_ID"].strip()
@@ -63,60 +67,60 @@ CHANNEL_ID = (
 
 WEATHER_TEMPLATES = {
     "thunderstorm": {
-        "header": "⚡ УВАГА! ГРОЗА В ТЕРНОПОЛІ",
-        "text": "Наближається гроза 🌩️ Можливі грозові розряди та посилення вітру."
+        "header": "⚡ У Тернополі очікується гроза",
+        "text": "Наближається гроза. Можливі грозові розряди та рвучкий вітер."
     },
     "hail": {
-        "header": "🧊 ОБЕРЕЖНО! ОЧІКУЄТЬСЯ ГРАД",
-        "text": "Наближається гроза з градом ⛈️ Подбайте про укриття та захист авто."
+        "header": "🧊 Обережно: очікується град",
+        "text": "Наближається гроза з градом. Подбайте про укриття та захист авто."
     },
     "freezing_rain": {
-        "header": "❄️💧 УВАГА! КРИЖАНИЙ ДОЩ",
-        "text": "Наближається крижаний дощ 🧊 На дорогах і тротуарах можлива сильна ожеледь."
+        "header": "❄️ У Тернополі очікується крижаний дощ",
+        "text": "На дорогах і тротуарах швидко утвориться ожеледь. Будьте максимально обережні."
     },
     "ice_pellets": {
-        "header": "🧊💧 ОПАДИ: ЛЬОДЯНА КРУПА",
-        "text": "Наближається льодяна крупа або крижана мряка ❄️ Будьте обережні на дорогах."
+        "header": "🧊 Очікується льодяна крупа",
+        "text": "Можлива крижана мряка або крупа. На дорогах може бути слизько."
     },
     "black_ice": {
-        "header": "🧊⚠️ УВАГА! ОЖЕЛЕДИЦЯ НА ДОРОГАХ",
-        "text": "Очікується утворення ожеледиці ❄️ На дорогах і тротуарах буде дуже слизько — будьте обережні за кермом та під час ходьби."
+        "header": "⚠️ На дорогах очікується ожеледиця",
+        "text": "Через зниження температури покриття стане слизьким. Будьте уважні за кермом та під час ходьби."
     },
     "blizzard": {
-        "header": "🌨️💨 УВАГА! ХУРТОВИНА",
-        "text": "Наближається хуртовина ❄️ Снігопад супроводжуватиметься сильними поривами вітру."
+        "header": "🌨️ У Тернополі очікується хуртовина",
+        "text": "Снігопад супроводжуватиметься сильними поривами вітру та погіршенням видимості."
     },
     "snow": {
-        "header": "❄️ ОПАДИ В МІСТІ ТЕРНОПІЛЬ: СНІГ",
-        "text": "Наближається сніг 🌨️ Очікується снігопад."
+        "header": "❄️ У Тернополі очікується сніг",
+        "text": "Очікується снігопад."
     },
     "snow_grains": {
-        "header": "🌨️ ОПАДИ: СНІГОВА КРУПА",
-        "text": "Наближається снігова крупа (снігові зерна) ❄️"
+        "header": "🌨️ Очікується снігова крупа",
+        "text": "У місті прогнозують дрібну снігову крупу."
     },
     "downpour": {
-        "header": "⛈️ УВАГА! СИЛЬНА ЗЛИВА",
-        "text": "Наближається інтенсивна злива 🌧️ Візьміть парасольку та врахуйте можливе підтоплення доріг."
+        "header": "⛈️ У Тернополі очікується сильна злива",
+        "text": "Наближається інтенсивний дощ. Візьміть парасольку та врахуйте можливе підтоплення вулиць."
     },
     "rain": {
-        "header": "🌧️ ОПАДИ В МІСТІ ТЕРНОПІЛЬ: ДОЩ",
-        "text": "Наближається дощ 💧 Не забудьте парасольку."
+        "header": "🌧️ У Тернополі очікується дощ",
+        "text": "Не забудьте взяти парасольку."
     },
     "drizzle": {
-        "header": "🌦️ ОПАДИ В МІСТІ ТЕРНОПІЛЬ: МРЯКА",
-        "text": "Наближається дрібна мряка 🌫️ Підвищена вологість."
+        "header": "🌦️ У Тернополі очікується мряка",
+        "text": "Прогнозують дрібну мряку та підвищену вологість."
     },
     "fog": {
-        "header": "🌫️ УВАГА! ТУМАН У ТЕРНОПОЛІ",
-        "text": "Очікується туман 👀 Видимість на дорогах може суттєво знизитися."
+        "header": "🌫️ У Тернополі очікується туман",
+        "text": "Видимість на дорогах може суттєво знизитися. Водіям варто дотримуватися безпечної дистанції."
     },
     "wind": {
-        "header": "💨 УВАГА! СИЛЬНІ ПОРИВИ ВІТРУ",
-        "text": "Очікуються сильні пориви вітру 🌬️ Уникайте перебування під старими деревами та білбордами."
+        "header": "💨 Очікуються сильні пориви вітру",
+        "text": "Посилиться вітер. Не залишайте авто та не стійте під старими деревами й білбордами."
     },
     "extreme_heat": {
-        "header": "🥵🔥 УВАГА! СИЛЬНА СПЕКА В ТЕРНОПОЛІ",
-        "text": "Очікується сильна спека ☀️ Пийте більше води, уникайте тривалого перебування на сонці та не залишайте дітей чи тварин у зачиненому авто."
+        "header": "☀️ У Тернополі очікується сильна спека",
+        "text": "Пийте більше води, уникайте тривалого перебування на сонці та не залишайте дітей чи тварин у зачиненому авто."
     }
 }
 
@@ -138,6 +142,13 @@ WEEKDAYS_UA = {
     5: "у суботу",
     6: "у неділю",
 }
+
+
+def is_quiet_hours(now_dt: datetime) -> bool:
+    hour = now_dt.hour
+    if QUIET_HOUR_START > QUIET_HOUR_END:
+        return hour >= QUIET_HOUR_START or hour < QUIET_HOUR_END
+    return QUIET_HOUR_START <= hour < QUIET_HOUR_END
 
 
 def load_state() -> dict:
@@ -224,7 +235,6 @@ def fetch_hourly_forecast() -> list[dict]:
             precip = details.get("precipitation_amount") or 0.0
             prob = details.get("probability_of_precipitation")
 
-            # Визначаємо, чи це сніг, і враховуємо щільність снігу залежно від температури
             is_snow_symbol = "snow" in symbol or "sleet" in symbol
             if is_snow_symbol and precip > 0:
                 ratio = 1.3 if (temp is not None and temp <= -2.0) else 0.9
@@ -346,12 +356,11 @@ def format_snow_amount(snow_cm: float) -> str:
 
 def calc_48h_snow_cm(rows: list[dict], now_kyiv: datetime, horizon_48h: datetime) -> float:
     """Рахує сумарну кількість снігу в сантиметрах за найближчі 48 годин."""
-    total_cm = 0.0
-    for row in rows:
-        dt = row["dt"]
-        if now_kyiv < dt <= horizon_48h:
-            total_cm += row["snow_cm"]
-    return total_cm
+    return sum(
+        row["snow_cm"]
+        for row in rows
+        if now_kyiv < row["dt"] <= horizon_48h
+    )
 
 
 def classify_row(row: dict, is_wet: bool, had_recent_moisture: bool) -> list[str]:
@@ -363,7 +372,6 @@ def classify_row(row: dict, is_wet: bool, had_recent_moisture: bool) -> list[str
     precip = row["precip"]
 
     has_precip_chance = prob is None or prob >= 40
-    # Фільтр від "сухих" іконок: вимагаємо хоча б 0.2 мм/год реальних опадів (для мряки — 0.1 мм)
     has_real_precip = precip >= 0.2
     has_drizzle_precip = precip >= 0.1
 
@@ -416,11 +424,13 @@ def send_telegram_message(text: str) -> None:
 
 def main() -> None:
     now_kyiv = datetime.now(KYIV_TZ)
-    today_str = now_kyiv.strftime("%Y-%m-%d")
-    state = load_state()
-
     print(f"Перевірка погоди для Тернополя на {now_kyiv.strftime('%Y-%m-%d %H:%M')} (Київ)")
 
+    if is_quiet_hours(now_kyiv):
+        print(f"Зараз тихі години ({QUIET_HOUR_START}:00–{QUIET_HOUR_END}:00). Відправку відкладено до ранку.")
+        return
+
+    state = load_state()
     rows = fetch_hourly_forecast()
 
     detected_events = {}
@@ -500,31 +510,38 @@ def main() -> None:
     state_changed = False
 
     for event_key, info in detected_events.items():
-        if state.get(event_key) == today_str:
-            print(f"Подія '{event_key}' вже надсилалася сьогодні ({today_str}), пропускаю.")
+        event_date_str = info["dt"].strftime("%Y-%m-%d")
+        if state.get(event_key) == event_date_str:
+            print(f"Подія '{event_key}' на {event_date_str} вже надсилалася, пропускаю.")
             continue
 
         tpl = WEATHER_TEMPLATES[event_key]
         when_str = format_approx_time(info["dt"], now_kyiv)
 
-        details = f"🕒 <b>Орієнтовний час:</b> {when_str}"
-        if event_key in SNOW_EVENTS:
-            details += f"\n❄️ <b>Очікується снігу:</b> {format_snow_amount(info['snow_cm'])}"
-            if info["prob"] is not None:
-                details += f"\n📊 <b>Імовірність:</b> {info['prob']}%"
-        elif event_key == "wind" and info["gust"] is not None:
-            details += f"\n🌬️ <b>Пориви вітру:</b> до {round(info['gust'])} м/с"
-        elif event_key == "extreme_heat" and info["temp"] is not None:
-            details += f"\n🌡️ <b>Температура:</b> до {format_temp(info['temp'])}"
-        elif event_key == "black_ice" and info["temp"] is not None:
-            details += f"\n🌡️ <b>Температура повітря:</b> {format_temp(info['temp'])}"
-        elif event_key != "fog" and info["prob"] is not None:
-            details += f"\n📊 <b>Імовірність:</b> {info['prob']}%"
+        detail_lines = [f"🕒 <b>Коли:</b> {when_str}"]
 
-        message = f"<b>{tpl['header']}</b>\n\n{tpl['text']}\n\n{details}"
+        if event_key in SNOW_EVENTS:
+            detail_lines.append(f"❄️ <b>Очікується снігу:</b> {format_snow_amount(info['snow_cm'])}")
+            if info["prob"] is not None:
+                detail_lines.append(f"📊 <b>Імовірність:</b> {info['prob']}%")
+        elif event_key == "wind" and info["gust"] is not None:
+            detail_lines.append(f"🌬️ <b>Пориви вітру:</b> до {round(info['gust'])} м/с")
+        elif event_key == "extreme_heat" and info["temp"] is not None:
+            detail_lines.append(f"🌡️ <b>Температура:</b> до {format_temp(info['temp'])}")
+        elif event_key == "black_ice" and info["temp"] is not None:
+            detail_lines.append(f"🌡️ <b>Температура повітря:</b> {format_temp(info['temp'])}")
+        elif event_key != "fog" and info["prob"] is not None:
+            detail_lines.append(f"📊 <b>Імовірність:</b> {info['prob']}%")
+
+        details_block = "\n".join(detail_lines)
+        message = (
+            f"<b>{tpl['header']}</b>\n\n"
+            f"{tpl['text']}\n\n"
+            f"<blockquote>{details_block}</blockquote>"
+        )
 
         send_telegram_message(message)
-        state[event_key] = today_str
+        state[event_key] = event_date_str
         state_changed = True
 
     if state_changed:
